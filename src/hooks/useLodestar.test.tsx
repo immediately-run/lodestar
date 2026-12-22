@@ -6,6 +6,7 @@
 import { act, cleanup, render } from '@testing-library/react';
 import { useEffect } from 'react';
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
+import type { TaskInput } from '@immediately-run/sdk';
 import type { SandboxMount } from '@immediately-run/sdk/mounts';
 
 // Per-case mounts (R3-831): the default is no mounts at all — an ordinary
@@ -23,6 +24,17 @@ vi.mock('@immediately-run/sdk/mounts', () => ({
   openSettings: async () => {
     throw new Error('no host transport');
   },
+}));
+
+// Per-case task input (R3-1274): null is a launch with no task. `getTaskInput` is
+// the SDK's synchronous read of whatever the host has answered so far.
+const taskHeld = { input: null as TaskInput | null };
+const completeTask = vi.fn();
+const cancelTask = vi.fn();
+vi.mock('@immediately-run/sdk', () => ({
+  getTaskInput: () => taskHeld.input,
+  completeTask: (result: unknown) => completeTask(result),
+  cancelTask: () => cancelTask(),
 }));
 
 // The pick boundary: resolve/reject controlled per-case. `boardSpaceRoot` rides
@@ -53,7 +65,7 @@ vi.mock('../lib/boardStore', async (importOriginal) => {
 
 import { useLodestar } from './useLodestar';
 import { boardExists, loadBoard, openBoardTarget, removeView } from '../lib/boardStore';
-import { CORPUS_POLL_INTERVAL_MS, CORPUS_POLL_TRIES, corpusMount } from '../lib/openProject';
+import { LAUNCH_POLL_INTERVAL_MS, LAUNCH_POLL_TRIES, corpusMount } from '../lib/openProject';
 import type { WObject } from '../lib/types';
 
 // Held in an object (not a bare let): the react-hooks globals rule forbids
@@ -85,6 +97,7 @@ async function renderWithBoard() {
 beforeEach(() => {
   mountsHeld.list = [];
   mountsHeld.throws = false;
+  taskHeld.input = null;
 });
 // No vitest globals → no RTL auto-cleanup: without this, each case's Harness
 // stays mounted with a live boot chain (the R3-831 poll keeps one pending for
@@ -318,7 +331,7 @@ describe('URL-dispatched corpus board (R3-831)', () => {
     render(<Harness />);
     await act(async () => {
       // No corpus: the bounded poll pays its full window before the durable path.
-      await new Promise((r) => setTimeout(r, CORPUS_POLL_TRIES * CORPUS_POLL_INTERVAL_MS + 300));
+      await new Promise((r) => setTimeout(r, LAUNCH_POLL_TRIES * LAUNCH_POLL_INTERVAL_MS + 300));
     });
     expect(loadBoard).not.toHaveBeenCalled();
     expect(openBoardTarget).toHaveBeenCalledTimes(1);
@@ -330,11 +343,11 @@ describe('URL-dispatched corpus board (R3-831)', () => {
     // still open the user's board space from a gone app.
     const { unmount } = render(<Harness />);
     await act(async () => {
-      await new Promise((r) => setTimeout(r, 2 * CORPUS_POLL_INTERVAL_MS)); // mid-poll
+      await new Promise((r) => setTimeout(r, 2 * LAUNCH_POLL_INTERVAL_MS)); // mid-poll
     });
     unmount();
     await act(async () => {
-      await new Promise((r) => setTimeout(r, CORPUS_POLL_TRIES * CORPUS_POLL_INTERVAL_MS + 300));
+      await new Promise((r) => setTimeout(r, LAUNCH_POLL_TRIES * LAUNCH_POLL_INTERVAL_MS + 300));
     });
     expect(loadBoard).not.toHaveBeenCalled();
     expect(openBoardTarget).not.toHaveBeenCalled();
@@ -346,7 +359,7 @@ describe('URL-dispatched corpus board (R3-831)', () => {
     render(<Harness />);
     await act(async () => {
       // No corpus: the bounded poll pays its full window before the durable path.
-      await new Promise((r) => setTimeout(r, CORPUS_POLL_TRIES * CORPUS_POLL_INTERVAL_MS + 300));
+      await new Promise((r) => setTimeout(r, LAUNCH_POLL_TRIES * LAUNCH_POLL_INTERVAL_MS + 300));
     });
     expect(loadBoard).not.toHaveBeenCalled();
     expect(openBoardTarget).toHaveBeenCalledTimes(1);
@@ -375,7 +388,7 @@ describe('URL-dispatched corpus board (R3-831)', () => {
     await act(async () => {
       // The mount arrives ~150ms after boot; the poll's window is ample —
       // derived from the named bound, not a private headroom over it.
-      await new Promise((r) => setTimeout(r, CORPUS_POLL_TRIES * CORPUS_POLL_INTERVAL_MS));
+      await new Promise((r) => setTimeout(r, LAUNCH_POLL_TRIES * LAUNCH_POLL_INTERVAL_MS));
     });
     expect(loadBoard).toHaveBeenCalledWith({ root: '/mnt/corpus', mode: 'ro', spaceId: CORPUS.id });
     expect(openBoardTarget).not.toHaveBeenCalled();
@@ -389,16 +402,16 @@ describe('URL-dispatched corpus board (R3-831)', () => {
     // deleted, this case is the one that fails).
     setTimeout(() => {
       mountsHeld.list = [CORPUS];
-    }, 6 * CORPUS_POLL_INTERVAL_MS); // after the unmount below, inside the window
+    }, 6 * LAUNCH_POLL_INTERVAL_MS); // after the unmount below, inside the window
     vi.mocked(boardExists).mockResolvedValueOnce(true);
     vi.mocked(loadBoard).mockResolvedValueOnce({ objects: [NOTE], views: [], journeys: [], title: 'Sample project' });
     const { unmount } = render(<Harness />);
     await act(async () => {
-      await new Promise((r) => setTimeout(r, 2 * CORPUS_POLL_INTERVAL_MS)); // mid-poll, before the arrival
+      await new Promise((r) => setTimeout(r, 2 * LAUNCH_POLL_INTERVAL_MS)); // mid-poll, before the arrival
     });
     unmount();
     await act(async () => {
-      await new Promise((r) => setTimeout(r, CORPUS_POLL_TRIES * CORPUS_POLL_INTERVAL_MS + 300));
+      await new Promise((r) => setTimeout(r, LAUNCH_POLL_TRIES * LAUNCH_POLL_INTERVAL_MS + 300));
     });
     expect(loadBoard).not.toHaveBeenCalled();
     expect(openBoardTarget).not.toHaveBeenCalled();
@@ -417,5 +430,72 @@ describe('URL-dispatched corpus board (R3-831)', () => {
     expect(openBoardTarget).toHaveBeenCalledTimes(1);
     expect(held.wb!.state.toasts.some((t) => t.text.includes('Couldn’t open project'))).toBe(false);
     expect(held.wb!.state.objects.length).toBeGreaterThan(0);
+  });
+});
+
+// ── The open-project task input (R3-1274) ────────────────────────────────────
+// The SDK polls the host for the input as its task module loads, so the first
+// read always precedes the answer. A one-shot read showed the demo board to a
+// caller who had handed over a folder.
+describe('open-project task input', () => {
+  const TASK_MOUNT: SandboxMount = { path: '/task/s1/dir', type: 'firestore', id: 'task:s1:dir', mode: 'rw' };
+  const INPUT: TaskInput = { task: 'open-project', params: { dir: TASK_MOUNT.path } };
+  const FULL_WINDOW_MS = LAUNCH_POLL_TRIES * LAUNCH_POLL_INTERVAL_MS + 300;
+
+  beforeEach(() => {
+    for (const m of [boardExists, loadBoard, openBoardTarget]) vi.mocked(m).mockReset();
+    completeTask.mockReset();
+    cancelTask.mockReset();
+    vi.mocked(boardExists).mockResolvedValue(true);
+    vi.mocked(loadBoard).mockResolvedValue({ objects: [], views: [], journeys: [], title: 'Handed over' });
+    vi.mocked(openBoardTarget).mockRejectedValue(Object.assign(new Error('auth-required'), { code: 'auth-required' }));
+  });
+
+  const boot = async (ms: number) => {
+    const view = render(<Harness />);
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, ms));
+    });
+    return view;
+  };
+
+  it('an input that arrives after the first read opens the delegated folder and completes the task', async () => {
+    mountsHeld.list = [TASK_MOUNT];
+    setTimeout(() => {
+      taskHeld.input = INPUT;
+    }, 3 * LAUNCH_POLL_INTERVAL_MS);
+    await boot(FULL_WINDOW_MS);
+    expect(loadBoard).toHaveBeenCalledWith({ root: TASK_MOUNT.path, mode: 'rw', spaceId: TASK_MOUNT.id });
+    expect(completeTask).toHaveBeenCalledExactlyOnceWith({ opened: true });
+    expect(openBoardTarget).not.toHaveBeenCalled();
+    expect(held.wb!.state.title).toBe('Handed over');
+  });
+
+  it('the task input wins over a corpus mount', async () => {
+    mountsHeld.list = [{ path: '/mnt/corpus', type: 'content', id: 'content:x/y', mode: 'ro' }, TASK_MOUNT];
+    taskHeld.input = INPUT;
+    await boot(LAUNCH_POLL_INTERVAL_MS);
+    expect(vi.mocked(loadBoard).mock.calls.map(([t]) => t.root)).toEqual([TASK_MOUNT.path]);
+  });
+
+  it('an input for another task is not ours: the durable path answers and no task is completed', async () => {
+    mountsHeld.list = [TASK_MOUNT];
+    taskHeld.input = { task: 'open-wiki', params: { dir: TASK_MOUNT.path } };
+    await boot(FULL_WINDOW_MS);
+    expect(openBoardTarget).toHaveBeenCalledTimes(1);
+    expect(loadBoard).not.toHaveBeenCalled();
+    expect(completeTask).not.toHaveBeenCalled();
+    expect(cancelTask).not.toHaveBeenCalled();
+  });
+
+  it('an input that arrives after unmount opens nothing', async () => {
+    mountsHeld.list = [TASK_MOUNT];
+    const { unmount } = await boot(2 * LAUNCH_POLL_INTERVAL_MS);
+    unmount();
+    taskHeld.input = INPUT;
+    await new Promise((r) => setTimeout(r, FULL_WINDOW_MS));
+    expect(loadBoard).not.toHaveBeenCalled();
+    expect(openBoardTarget).not.toHaveBeenCalled();
+    expect(completeTask).not.toHaveBeenCalled();
   });
 });
