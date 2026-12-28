@@ -58,10 +58,11 @@ import type { SandboxMount } from '@immediately-run/sdk/mounts';
 import {
   abortOpenProject,
   dirCapToBoardTarget,
-  pollForCorpusMount,
+  pollForLaunchProject,
   readOpenProjectInput,
   reportOpened,
   resolveDelegatedMount,
+  type LaunchProject,
 } from '../lib/openProject';
 
 /** Join a mount root with a (validated, relative) path; collapse double slashes. */
@@ -1247,16 +1248,27 @@ export function useLodestar() {
     let unsub: (() => void) | undefined;
     const timers = saveTimers.current;
     (async () => {
+      // ── What this launch was asked to show ────────────────────────────────
+      // Two things can name a project: the `open-project` task input and
+      // the corpus mount of a URL dispatch. Both arrive after this effect starts,
+      // so they are read as one bounded poll (`pollForLaunchProject`), and an
+      // ordinary launch waits for its window once.
+      let launch: LaunchProject | null = null;
+      try {
+        launch = await pollForLaunchProject(readOpenProjectInput, getMounts, () => cancelled);
+      } catch {
+        // No host runtime (local vite dev): no project named; the durable path answers.
+      }
+      let delegated = false;
+
       // ── open-project provider path (SPACES_UI_SPEC §6, Phase 5) ───────────
       // If a file manager launched us via the `open-project` task, it handed a
       // `capDir` for the project folder; the host mounted that folder as a
       // chroot. Load the board from it and complete the task, then arm the same
       // downgrade watch below against the delegated mount. A normal launch (no
       // task input) falls through to the durable-board path unchanged.
-      let delegated = false;
-      const dir = await readOpenProjectInput();
-      if (dir) {
-        const opened = await openDelegatedProject(dir);
+      if (launch?.kind === 'task') {
+        const opened = await openDelegatedProject(launch.dir);
         if (opened) await reportOpened(true);
         else await abortOpenProject();
         if (cancelled) return;
@@ -1276,30 +1288,16 @@ export function useLodestar() {
       // whatever the corpus grant allows, like any board target. A corpus
       // with no board files, or a failed load, falls through to the durable
       // path unchanged.
-      //
-      // The read is a bounded poll (`pollForCorpusMount`, the sibling of the
-      // delegated mount's poll above): the SDK's mount mirror populates from
-      // the host's mount-add re-announcement asynchronously relative to this
-      // effect, and a one-shot read intermittently missed the corpus and
-      // booted the demo board instead (found live on the venue, 2026-10-03).
-      if (!delegated) {
-        let corpus: SandboxMount | null = null;
+      if (launch?.kind === 'corpus') {
+        const target = dirCapToBoardTarget(launch.mount);
         try {
-          corpus = await pollForCorpusMount(getMounts, () => cancelled);
-        } catch {
-          // No host runtime (local vite dev): no corpus; the durable path answers.
-        }
-        if (corpus) {
-          const target = dirCapToBoardTarget(corpus);
-          try {
-            if (await boardExists(target)) {
-              await loadBoardInto(target);
-              if (!cancelled) toast('Project opened.', 'check');
-              delegated = true;
-            }
-          } catch (e) {
-            if (!cancelled) toast(`Couldn’t open project${codeOf(e)}`, 'alert', { iconColor: '#caa24a' });
+          if (await boardExists(target)) {
+            await loadBoardInto(target);
+            if (!cancelled) toast('Project opened.', 'check');
+            delegated = true;
           }
+        } catch (e) {
+          if (!cancelled) toast(`Couldn’t open project${codeOf(e)}`, 'alert', { iconColor: '#caa24a' });
         }
       }
       // A cancelled chain (the component unmounted mid-poll, or a corpus load
