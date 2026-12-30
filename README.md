@@ -9,8 +9,8 @@ that are the headline experience for anyone who opens a read-only share link
 is a folder you can read, diff, and edit with any tool — including an agent that
 has never heard of this app.
 
-Specs live in the `immediately-run/docs` repo (`WHITEBOARD_SPEC.md` is the
-anchor); this repo is the app.
+Start with [WHITEBOARD_SPEC.md](https://github.com/immediately-run/specifications/blob/main/whiteboard-app/WHITEBOARD_SPEC.md)
+in the specifications repository. This repository contains the app.
 
 ## What's here today
 
